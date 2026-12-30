@@ -4,7 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<title>eyes</title>
+<title>ASCII Eyes</title>
+<meta name="description" content="A face drawn in characters, taken live from video.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ASCII Eyes">
+<meta property="og:description" content="A face drawn in characters, taken live from video.">
+<meta property="og:image" content="https://mindyatra57-droid.github.io/ascii-eyes/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="ASCII Eyes">
+<meta name="twitter:description" content="A face drawn in characters, taken live from video.">
+<meta name="twitter:image" content="https://mindyatra57-droid.github.io/ascii-eyes/og.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23000'/%3E%3Ctext x='16' y='23' font-family='monospace' font-size='20' fill='%23fff' text-anchor='middle'%3E%23%3C/text%3E%3C/svg%3E">
 <style>
   :root { color-scheme: dark; }
   * { margin:0; padding:0; box-sizing:border-box; }
@@ -13,6 +25,8 @@
     display:flex; align-items:center; justify-content:center;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none; user-select: none;
+    touch-action: manipulation;
     cursor: pointer;
   }
   canvas { display:block; }
@@ -20,22 +34,25 @@
   #hint {
     position:fixed; left:50%; bottom:24px; transform:translateX(-50%);
     font-size:10px; letter-spacing:.2em; text-transform:uppercase;
-    color:#4a4a4a; opacity:0; transition:opacity .8s ease; pointer-events:none;
-    white-space:nowrap;
+    color:#5a5a5a; opacity:0; transition:opacity .6s ease; pointer-events:none;
+    white-space:nowrap; text-align:center;
   }
   #hint.on { opacity:1; }
+  noscript { color:#888; font-size:13px; text-align:center; padding:24px; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
+<canvas id="c" role="img" aria-label="A face rendered in ASCII characters, animating"></canvas>
 <video id="v" src="clip.mp4" muted playsinline loop preload="auto"></video>
 <div id="hint">tap to replay</div>
+<noscript>This page needs JavaScript.</noscript>
 <script>
 (function () {
   var canvas = document.getElementById('c');
   var ctx = canvas.getContext('2d', { alpha: false });
   var vid = document.getElementById('v');
   var hint = document.getElementById('hint');
+
   vid.muted = true;
   vid.defaultMuted = true;
   vid.playsInline = true;
@@ -48,8 +65,8 @@
   var CELL_H_RATIO = 2.0;
   var GAMMA = 1.0;
 
-  // the face band inside the source clip
-  var SRC = { x: 76, y: 276, w: 242, h: 60 };
+  // the eye band inside the source clip
+  var SRC = { x: 80, y: 276, w: 220, h: 60 };
   var AR = SRC.w / SRC.h;
 
   var glyphs = [];
@@ -62,10 +79,11 @@
   var sctx = sampler.getContext('2d', { willReadFrequently: true });
   var imgData = null;
 
-  var running = false, mode = 'intro';
+  var running = false, mode = 'idle';
   var startTime = 0;
   var STAGGER = 1.4, FLIGHT = 1.2;
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var hintTimer = null, hideTimer = null;
 
   function buildGlyphs() {
     glyphs = [];
@@ -73,8 +91,8 @@
       var row = [];
       for (var i = 0; i < RAMP.length; i++) {
         var off = document.createElement('canvas');
-        off.width = Math.ceil(cellW * dpr);
-        off.height = Math.ceil(cellH * dpr);
+        off.width = Math.ceil(cellW * dpr) || 1;
+        off.height = Math.ceil(cellH * dpr) || 1;
         var g = off.getContext('2d');
         g.scale(dpr, dpr);
         g.font = (cellW / 0.6) + 'px ' + FONT;
@@ -91,8 +109,8 @@
   function layout() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     var vw = window.innerWidth, vh = window.innerHeight;
-    canvas.width = Math.floor(vw * dpr);
-    canvas.height = Math.floor(vh * dpr);
+    canvas.width = Math.max(1, Math.floor(vw * dpr));
+    canvas.height = Math.max(1, Math.floor(vh * dpr));
     canvas.style.width = vw + 'px';
     canvas.style.height = vh + 'px';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -144,25 +162,25 @@
   var CDF = new Uint32Array(256);
 
   function grab() {
-    if (vid.readyState < 2) return false;
-    sctx.drawImage(vid, SRC.x, SRC.y, SRC.w, SRC.h, 0, 0, cols, rows);
-    imgData = sctx.getImageData(0, 0, cols, rows);
+    if (vid.readyState < 2 || !cols || !rows) return false;
+    try {
+      sctx.drawImage(vid, SRC.x, SRC.y, SRC.w, SRC.h, 0, 0, cols, rows);
+      imgData = sctx.getImageData(0, 0, cols, rows);
+    } catch (e) {
+      return false;
+    }
     var d = imgData.data;
     var n = cells.length;
     if (lums.length !== n) lums = new Array(n);
 
-    // pass 1: luminance + range, so every frame uses the full glyph ramp
-    var lo = 1, hi = 0;
     for (var i = 0; i < n; i++) {
       var p = i * 4;
-      var l = (0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2]) / 255;
-      lums[i] = l;
-      if (l < lo) lo = l;
-      if (l > hi) hi = l;
+      lums[i] = (0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2]) / 255;
     }
-    // pass 2: histogram equalisation. The clip is flat mid-tone skin, so a plain
-    // gamma leaves it a wall of one character. Spreading the histogram is what
-    // makes the eyelids, lashes and irises actually read as eyes.
+
+    // histogram equalisation: the clip is flat mid-tone skin, so a plain gamma
+    // leaves it a wall of one character. Spreading the histogram is what makes
+    // the eyelids, lashes and irises read as eyes.
     var hist = HIST;
     for (var k = 0; k < 256; k++) hist[k] = 0;
     for (var m = 0; m < n; m++) {
@@ -179,13 +197,14 @@
     var span = last - first;
     if (span < 1) span = 1;
 
+    // tone, equalised. Plain gamma leaves flat skin a wall of one character;
+    // spreading the histogram is what makes the eyelids, lashes and irises read.
     for (var j = 0; j < n; j++) {
       var bj = (lums[j] * 255) | 0;
       bj = bj < 0 ? 0 : (bj > 255 ? 255 : bj);
       var v = (CDF[bj] - first) / span;
       if (v < 0) v = 0;
       if (v > 1) v = 1;
-      v = Math.pow(v, GAMMA);
       var ri = Math.round(v * (RAMP.length - 1));
       var li = Math.round(v * (LEVELS.length - 1));
       cells[j].ri = ri < 0 ? 0 : (ri > RAMP.length - 1 ? RAMP.length - 1 : ri);
@@ -208,7 +227,7 @@
   }
 
   function intro(now) {
-    if (!running) return;
+    if (!running || mode !== 'intro') return;
     var t = (now - startTime) / 1000;
     var vw = canvas.width / dpr, vh = canvas.height / dpr;
     ctx.fillStyle = '#000';
@@ -246,9 +265,21 @@
     }
   }
 
+  function showHint(text, holdMs) {
+    hint.textContent = text;
+    hint.classList.add('on');
+    clearTimeout(hideTimer);
+    if (holdMs) hideTimer = setTimeout(function () { hint.classList.remove('on'); }, holdMs);
+  }
+
   function start() {
+    clearTimeout(hintTimer);
     hint.classList.remove('on');
-    if (!grab()) { setTimeout(start, 120); return; }
+    if (!grab()) {
+      showHint('loading', 0);
+      hintTimer = setTimeout(start, 150);
+      return;
+    }
     kick();
     if (reduce) {
       mode = 'video';
@@ -260,19 +291,26 @@
     running = true;
     startTime = performance.now();
     requestAnimationFrame(intro);
-    setTimeout(function () {
+    hintTimer = setTimeout(function () {
       kick();
-      hint.classList.add('on');
-      setTimeout(function () { hint.classList.remove('on'); }, 4000);
-    }, 300);
+      if (vid.paused) showHint('tap to play', 0);
+      else showHint('tap to replay', 4000);
+    }, 400);
   }
 
-  vid.addEventListener('loadeddata', function () {
-    layout();
-    start();
-  });
+  function fail() {
+    mode = 'idle';
+    running = false;
+    showHint('video could not load', 0);
+  }
+
+  vid.addEventListener('loadeddata', function () { layout(); start(); });
+  vid.addEventListener('error', fail);
+  vid.addEventListener('stalled', function () { if (mode === 'idle') start(); });
+  vid.addEventListener('canplay', kick);
 
   if (vid.readyState >= 2) { layout(); start(); }
+  else { layout(); showHint('loading', 0); }
 
   var rt;
   window.addEventListener('resize', function () {
@@ -281,8 +319,7 @@
       mode = 'paused';
       layout();
       mode = 'video';
-      grab();
-      drawVideo();
+      if (grab()) drawVideo();
       loop();
     }, 250);
   });
@@ -291,13 +328,12 @@
     kick();
     if (reduce) return;
     mode = 'paused';
-    vid.currentTime = 0;
+    try { vid.currentTime = 0; } catch (e) {}
     setTimeout(start, 30);
   });
 
-  vid.addEventListener('canplay', kick);
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden) kick();
+    if (!document.hidden) { kick(); if (mode === 'paused') { mode = 'video'; loop(); } }
   });
 })();
 </script>
