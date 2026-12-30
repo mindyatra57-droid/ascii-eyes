@@ -36,15 +36,20 @@
   var ctx = canvas.getContext('2d', { alpha: false });
   var vid = document.getElementById('v');
   var hint = document.getElementById('hint');
+  vid.muted = true;
+  vid.defaultMuted = true;
+  vid.playsInline = true;
+  vid.setAttribute('playsinline', '');
+  vid.setAttribute('webkit-playsinline', '');
 
   var RAMP = " .:-=+*#%@";
   var LEVELS = [0.30, 0.44, 0.58, 0.72, 0.86, 1.0];
   var FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
   var CELL_H_RATIO = 2.0;
-  var GAMMA = 1.75;
+  var GAMMA = 1.0;
 
   // the face band inside the source clip
-  var SRC = { x: 60, y: 270, w: 238, h: 63 };
+  var SRC = { x: 76, y: 276, w: 242, h: 60 };
   var AR = SRC.w / SRC.h;
 
   var glyphs = [];
@@ -92,7 +97,7 @@
     canvas.style.height = vh + 'px';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    var targetCols = Math.round(Math.min(150, Math.max(56, vw / 9)));
+    var targetCols = Math.round(Math.min(150, Math.max(90, vw / 9)));
     cols = targetCols;
     cellW = vw / cols;
     cellH = cellW * CELL_H_RATIO;
@@ -134,19 +139,57 @@
     }
   }
 
+  var lums = [];
+  var HIST = new Uint32Array(256);
+  var CDF = new Uint32Array(256);
+
   function grab() {
     if (vid.readyState < 2) return false;
     sctx.drawImage(vid, SRC.x, SRC.y, SRC.w, SRC.h, 0, 0, cols, rows);
     imgData = sctx.getImageData(0, 0, cols, rows);
     var d = imgData.data;
-    for (var i = 0, n = cells.length; i < n; i++) {
+    var n = cells.length;
+    if (lums.length !== n) lums = new Array(n);
+
+    // pass 1: luminance + range, so every frame uses the full glyph ramp
+    var lo = 1, hi = 0;
+    for (var i = 0; i < n; i++) {
       var p = i * 4;
-      var lum = (0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2]) / 255;
-      lum = Math.pow(lum, GAMMA);
-      var ri = Math.round(lum * (RAMP.length - 1));
-      var li = Math.round(lum * (LEVELS.length - 1));
-      cells[i].ri = ri < 0 ? 0 : (ri > RAMP.length - 1 ? RAMP.length - 1 : ri);
-      cells[i].li = li < 0 ? 0 : (li > LEVELS.length - 1 ? LEVELS.length - 1 : li);
+      var l = (0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2]) / 255;
+      lums[i] = l;
+      if (l < lo) lo = l;
+      if (l > hi) hi = l;
+    }
+    // pass 2: histogram equalisation. The clip is flat mid-tone skin, so a plain
+    // gamma leaves it a wall of one character. Spreading the histogram is what
+    // makes the eyelids, lashes and irises actually read as eyes.
+    var hist = HIST;
+    for (var k = 0; k < 256; k++) hist[k] = 0;
+    for (var m = 0; m < n; m++) {
+      var b = (lums[m] * 255) | 0;
+      hist[b < 0 ? 0 : (b > 255 ? 255 : b)]++;
+    }
+    var acc = 0, first = -1, last = -1;
+    for (var q = 0; q < 256; q++) {
+      acc += hist[q];
+      CDF[q] = acc;
+      if (first < 0 && acc > 0) first = acc;
+      if (acc > 0) last = acc;
+    }
+    var span = last - first;
+    if (span < 1) span = 1;
+
+    for (var j = 0; j < n; j++) {
+      var bj = (lums[j] * 255) | 0;
+      bj = bj < 0 ? 0 : (bj > 255 ? 255 : bj);
+      var v = (CDF[bj] - first) / span;
+      if (v < 0) v = 0;
+      if (v > 1) v = 1;
+      v = Math.pow(v, GAMMA);
+      var ri = Math.round(v * (RAMP.length - 1));
+      var li = Math.round(v * (LEVELS.length - 1));
+      cells[j].ri = ri < 0 ? 0 : (ri > RAMP.length - 1 ? RAMP.length - 1 : ri);
+      cells[j].li = li < 0 ? 0 : (li > LEVELS.length - 1 ? LEVELS.length - 1 : li);
     }
     return true;
   }
@@ -191,17 +234,24 @@
 
   function loop() {
     if (mode !== 'video') return;
+    if (vid.paused) kick();
     if (grab()) drawVideo();
     requestAnimationFrame(loop);
+  }
+
+  function kick() {
+    if (vid.paused) {
+      var pr = vid.play();
+      if (pr && pr.catch) pr.catch(function () {});
+    }
   }
 
   function start() {
     hint.classList.remove('on');
     if (!grab()) { setTimeout(start, 120); return; }
+    kick();
     if (reduce) {
       mode = 'video';
-      vid.currentTime = 0;
-      vid.play().catch(function(){});
       drawVideo();
       loop();
       return;
@@ -209,10 +259,9 @@
     mode = 'intro';
     running = true;
     startTime = performance.now();
-    vid.pause();
     requestAnimationFrame(intro);
     setTimeout(function () {
-      vid.play().catch(function () {});
+      kick();
       hint.classList.add('on');
       setTimeout(function () { hint.classList.remove('on'); }, 4000);
     }, 300);
@@ -239,10 +288,16 @@
   });
 
   document.body.addEventListener('click', function () {
+    kick();
     if (reduce) return;
     mode = 'paused';
     vid.currentTime = 0;
     setTimeout(start, 30);
+  });
+
+  vid.addEventListener('canplay', kick);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) kick();
   });
 })();
 </script>
