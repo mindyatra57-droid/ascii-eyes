@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>eyes</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; background:#000; overflow:hidden; }
+  body {
+    display:flex; align-items:center; justify-content:center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    -webkit-tap-highlight-color: transparent;
+    cursor: pointer;
+  }
+  canvas { display:block; }
+  video { position:fixed; left:-9999px; top:0; width:2px; height:2px; opacity:0; pointer-events:none; }
+  #hint {
+    position:fixed; left:50%; bottom:24px; transform:translateX(-50%);
+    font-size:10px; letter-spacing:.2em; text-transform:uppercase;
+    color:#4a4a4a; opacity:0; transition:opacity .8s ease; pointer-events:none;
+    white-space:nowrap;
+  }
+  #hint.on { opacity:1; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<video id="v" src="clip.mp4" muted playsinline loop preload="auto"></video>
+<div id="hint">tap to replay</div>
+<script>
+(function () {
+  var canvas = document.getElementById('c');
+  var ctx = canvas.getContext('2d', { alpha: false });
+  var vid = document.getElementById('v');
+  var hint = document.getElementById('hint');
+
+  var RAMP = " .:-=+*#%@";
+  var LEVELS = [0.30, 0.44, 0.58, 0.72, 0.86, 1.0];
+  var FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  var CELL_H_RATIO = 2.0;
+  var GAMMA = 1.75;
+
+  // the face band inside the source clip
+  var SRC = { x: 60, y: 270, w: 238, h: 63 };
+  var AR = SRC.w / SRC.h;
+
+  var glyphs = [];
+  var cellW = 0, cellH = 0, cols = 0, rows = 0;
+  var cells = [];
+  var originX = 0, originY = 0;
+  var dpr = 1;
+
+  var sampler = document.createElement('canvas');
+  var sctx = sampler.getContext('2d', { willReadFrequently: true });
+  var imgData = null;
+
+  var running = false, mode = 'intro';
+  var startTime = 0;
+  var STAGGER = 1.4, FLIGHT = 1.2;
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function buildGlyphs() {
+    glyphs = [];
+    for (var lv = 0; lv < LEVELS.length; lv++) {
+      var row = [];
+      for (var i = 0; i < RAMP.length; i++) {
+        var off = document.createElement('canvas');
+        off.width = Math.ceil(cellW * dpr);
+        off.height = Math.ceil(cellH * dpr);
+        var g = off.getContext('2d');
+        g.scale(dpr, dpr);
+        g.font = (cellW / 0.6) + 'px ' + FONT;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillStyle = 'rgba(255,255,255,' + LEVELS[lv] + ')';
+        g.fillText(RAMP[i], cellW / 2, cellH / 2);
+        row.push(off);
+      }
+      glyphs.push(row);
+    }
+  }
+
+  function layout() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var vw = window.innerWidth, vh = window.innerHeight;
+    canvas.width = Math.floor(vw * dpr);
+    canvas.height = Math.floor(vh * dpr);
+    canvas.style.width = vw + 'px';
+    canvas.style.height = vh + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    var targetCols = Math.round(Math.min(150, Math.max(56, vw / 9)));
+    cols = targetCols;
+    cellW = vw / cols;
+    cellH = cellW * CELL_H_RATIO;
+    rows = Math.max(1, Math.round(cols / AR * (cellW / cellH)));
+
+    var blockH = rows * cellH;
+    if (blockH > vh * 0.9) {
+      var k = (vh * 0.9) / blockH;
+      cellW *= k; cellH *= k;
+      blockH = rows * cellH;
+    }
+    originX = (vw - cols * cellW) / 2;
+    originY = (vh - blockH) / 2;
+
+    buildGlyphs();
+
+    sampler.width = cols;
+    sampler.height = rows;
+    imgData = sctx.createImageData(cols, rows);
+
+    cells = [];
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        var tx = originX + c * cellW;
+        var ty = originY + r * cellH;
+        var ang = Math.random() * Math.PI * 2;
+        var dist = 0.35 + Math.random() * 0.9;
+        var sx = originX + (cols * cellW) / 2 + Math.cos(ang) * cols * cellW * dist * 0.8;
+        var sy = originY + (rows * cellH) / 2 + Math.sin(ang) * rows * cellH * dist * 1.8;
+        var dx = (c - cols / 2) / (cols / 2);
+        var dy = (r - rows / 2) / (rows / 2);
+        var d = Math.min(1, Math.hypot(dx, dy) / 1.35);
+        cells.push({
+          sx: sx, sy: sy, tx: tx, ty: ty,
+          delay: d * STAGGER + Math.random() * 0.16,
+          ri: 0, li: 0
+        });
+      }
+    }
+  }
+
+  function grab() {
+    if (vid.readyState < 2) return false;
+    sctx.drawImage(vid, SRC.x, SRC.y, SRC.w, SRC.h, 0, 0, cols, rows);
+    imgData = sctx.getImageData(0, 0, cols, rows);
+    var d = imgData.data;
+    for (var i = 0, n = cells.length; i < n; i++) {
+      var p = i * 4;
+      var lum = (0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2]) / 255;
+      lum = Math.pow(lum, GAMMA);
+      var ri = Math.round(lum * (RAMP.length - 1));
+      var li = Math.round(lum * (LEVELS.length - 1));
+      cells[i].ri = ri < 0 ? 0 : (ri > RAMP.length - 1 ? RAMP.length - 1 : ri);
+      cells[i].li = li < 0 ? 0 : (li > LEVELS.length - 1 ? LEVELS.length - 1 : li);
+    }
+    return true;
+  }
+
+  function ease(t) { return 1 - Math.pow(1 - t, 3); }
+
+  function drawVideo() {
+    var vw = canvas.width / dpr, vh = canvas.height / dpr;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, vw, vh);
+    for (var i = 0; i < cells.length; i++) {
+      var cl = cells[i];
+      if (cl.ri === 0) continue;
+      ctx.drawImage(glyphs[cl.li][cl.ri], cl.tx, cl.ty, cellW, cellH);
+    }
+  }
+
+  function intro(now) {
+    if (!running) return;
+    var t = (now - startTime) / 1000;
+    var vw = canvas.width / dpr, vh = canvas.height / dpr;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, vw, vh);
+
+    var done = true;
+    for (var i = 0; i < cells.length; i++) {
+      var cl = cells[i];
+      if (cl.ri === 0) continue;
+      var p = (t - cl.delay) / FLIGHT;
+      if (p < 0) p = 0;
+      if (p > 1) p = 1;
+      if (p < 1) done = false;
+      var e = ease(p);
+      ctx.drawImage(glyphs[cl.li][cl.ri],
+        cl.sx + (cl.tx - cl.sx) * e,
+        cl.sy + (cl.ty - cl.sy) * e,
+        cellW, cellH);
+    }
+    if (done) { mode = 'video'; loop(); return; }
+    requestAnimationFrame(intro);
+  }
+
+  function loop() {
+    if (mode !== 'video') return;
+    if (grab()) drawVideo();
+    requestAnimationFrame(loop);
+  }
+
+  function start() {
+    hint.classList.remove('on');
+    if (!grab()) { setTimeout(start, 120); return; }
+    if (reduce) {
+      mode = 'video';
+      vid.currentTime = 0;
+      vid.play().catch(function(){});
+      drawVideo();
+      loop();
+      return;
+    }
+    mode = 'intro';
+    running = true;
+    startTime = performance.now();
+    vid.pause();
+    requestAnimationFrame(intro);
+    setTimeout(function () {
+      vid.play().catch(function () {});
+      hint.classList.add('on');
+      setTimeout(function () { hint.classList.remove('on'); }, 4000);
+    }, 300);
+  }
+
+  vid.addEventListener('loadeddata', function () {
+    layout();
+    start();
+  });
+
+  if (vid.readyState >= 2) { layout(); start(); }
+
+  var rt;
+  window.addEventListener('resize', function () {
+    clearTimeout(rt);
+    rt = setTimeout(function () {
+      mode = 'paused';
+      layout();
+      mode = 'video';
+      grab();
+      drawVideo();
+      loop();
+    }, 250);
+  });
+
+  document.body.addEventListener('click', function () {
+    if (reduce) return;
+    mode = 'paused';
+    vid.currentTime = 0;
+    setTimeout(start, 30);
+  });
+})();
+</script>
+</body>
+</html>
